@@ -117,7 +117,7 @@ config_is_profile_update_last_active_at = True
 config_profile_metadata_sql = {}
 
 # queue
-config_queue_services = ["postgres", "redis", "rabbitmq", "kafka", "celery"]
+config_queue_services = ["redis", "rabbitmq", "kafka", "celery"]
 config_queue_concurrency = 10
 config_queue_retry_max = 3
 config_queue_retry_wait_sec = 2
@@ -174,11 +174,6 @@ config_azure_email_connection_string = None
 config_azure_sms_connection_string = None
 config_azure_sms_from_number = None
 
-# msgraph
-config_msgraph_tenant_id = None
-config_msgraph_client_id = None
-config_msgraph_client_secret = None
-
 # sftp
 config_sftp_host = None
 config_sftp_port = None
@@ -190,8 +185,6 @@ config_sftp_is_host_verify = True
 # monitoring
 config_sentry_dsn = None
 config_sentry_traces_sample_rate = 0.05
-config_posthog_project_host = None
-config_posthog_project_key = None
 
 # table
 config_public_create_honeypot = "website"
@@ -427,11 +420,11 @@ config_postgres_schema_master = {
 {"name":"id","datatype":"bigint","identity":"always","is_primary_key": True},
 {"name":"created_at","datatype":"timestamptz","default":"now()"},
 {"name":"updated_at","datatype":"timestamptz"},
-{"name":"channel","datatype":"text","is_not_null": True},
+{"name":"task","datatype":"text","is_not_null": True},
 {"name":"payload","datatype":"jsonb","is_not_null": True},
 {"name":"status","datatype":"smallint","default":1,"is_not_null": True,"allowed_values":[1, 2],"int_mapping":{1: "Waiting", 2: "Failed"}},
 {"name":"attempt","datatype":"integer","default":0,"is_not_null": True},
-{"name":"run_at","datatype":"timestamptz","default":"now()","is_not_null": True,"index":["btree(channel,status,run_at,id)"]},
+{"name":"run_at","datatype":"timestamptz","default":"now()","is_not_null": True,"index":["btree(task,status,run_at,id)"]},
 {"name":"error","datatype":"text"},
 ],
 },
@@ -471,7 +464,7 @@ config_postgres_schema_master = {
 "row_delete_disabled": ["users", "config", "log_users_password", "log_users_delete"],
 "row_delete_max": {"users": 100},
 "buffer_limit": {"log_api": 1000},
-"retention_day": {"otp": 1, "log_api": 7, "script_run": 90},
+"retention_day": {"otp": 1, "log_api": 7, "script_run": 90, "queue_job": 30},
 },
 "sql":{},
 }

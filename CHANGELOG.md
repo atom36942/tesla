@@ -4,6 +4,61 @@ Every Atom release with notes, newest first. Versions follow [semver](https://se
 
 Pin or roll back a project to a version: `python3 sync.py --ref v15.6.1` ([docs/sync.md](docs/sync.md)).
 
+## [30.0.0] - 2026-11-28
+
+**Upgrade (projects must change):** `queue_job.channel` is now `queue_job.task`. Every project's master database has `queue_job`, so **before deploying this version**, run once on it (in this order: rename, then deploy):
+```sql
+ALTER TABLE queue_job RENAME COLUMN channel TO task;
+ALTER INDEX IF EXISTS idx_queue_job_channel_status_run_at_id_btree RENAME TO idx_queue_job_task_status_run_at_id_btree;
+```
+Without it, startup adds an empty `task` column next to the old `channel` (required, no default), and every job insert fails. Also: job names have no `channel_` prefix any more: the webhook job is `webhook_deliver`, and `?queue=` on the object routes sends `object_create` / `object_update` (a project's consumer started with the old names, or its SQL on `queue_job`, uses the new ones).
+
+- **Job names are plain**, `<feature>_<verb>`: `webhook_deliver`, `object_create`, `order_sap_send`. The parameter of `func_producer` and `func_run_broker` stays `channel` (a Redis list, RabbitMQ queue or Kafka topic); on the Postgres queue it is stored in `queue_job.task`.
+- **OTP by Resend and Fast2SMS reuse the app's HTTP client** (`client_http`) instead of opening a new connection per code.
+
+## [29.1.0] - 2026-11-28
+
+- **Failed queue jobs age out:** `queue_job` joins Atom's `control.retention_day` with 30 days, so `script/postgres_cleanup.py` deletes failed jobs (`status` 2: webhook deliveries or a project's jobs that ran out of retries) 30 days after they were queued; a job still waiting is never deleted, whatever its age. A project that keeps them longer sets its own number in `retention_day`.
+
+## [29.0.0] - 2026-11-28
+
+**Upgrade (projects must change):** `?queue=postgres` is gone from `/my/object-create` and `/my/object-update`, and so is `script.consumer_postgres`. A single create or update queued on Postgres wrote a job row, then the row, then deleted the job: write it in the request instead (drop `queue=postgres`). The other `?queue=` values (`redis`, `rabbitmq`, `kafka`, `celery`) are unchanged. A project that doesn't send `queue=postgres` changes nothing.
+
+- The Postgres queue stays for work that is slow or must not be lost: a project's own route sends the job (`func_producer(queue="postgres", ...)`) and its own consumer in `script_extend/` runs it (`func_run_broker`); webhooks keep using it.
+
+## [28.0.0] - 2026-11-28
+
+**Upgrade (projects must change):** the AWS and Azure messaging clients are async, and `boto3` is gone.
+- `app_state.client_ses`, `client_sns` and `client_s3` are aiobotocore clients, and `client_azure_email` / `client_azure_sms` are the Azure `.aio` clients: a project that calls one adds `await` (`await app_state.client_ses.send_email(...)`; Azure email: `await (await client.begin_send(message)).result()`), never `asyncio.to_thread`.
+- `client_s3_resource` and `func_client_s3_resource` are removed; `func_blob_container_ops` no longer takes `client_s3_resource`, and emptying a bucket answers `deleted_count`. The package `boto3` is removed: a project that imports it adds it under `# extend`.
+- A project that uses none of these changes nothing.
+
+**What changed:**
+- **OTP and email never wait for a thread:** SES, SNS, Azure email and Azure SMS are awaited on async clients, so a burst of logins no longer queues behind the few worker threads. Every service call in Atom is now async except Celery `send_task` (no async client), which still runs in a thread.
+- `func_client_aws(service=...)` opens any async AWS client and `func_client_aws_close` closes it; `script.worker_users_delete` deletes S3 files through it.
+
+## [27.0.0] - 2026-11-28
+
+**Upgrade (projects must change):** `app_state.client_openai` is the async OpenAI client (`AsyncOpenAI`): a project that calls it adds `await` (`await app_state.client_openai.responses.create(...)`). A project that doesn't use it changes nothing.
+
+- **No AI call blocks a thread:** the admin AI query routes call OpenAI through `AsyncOpenAI` and Gemini through its async side (`await client_gemini.aio.models...`), in place of running the sync SDKs in a worker thread; Claude was already async. Shutdown closes both.
+- **Rule for other services:** the vendor's official SDK through its async client, imported only when its settings are set; plain HTTP on `client_http` only for a service without a maintained SDK ([AGENTS.md](AGENTS.md)). The vector example calls Gemini's async side.
+- **Dependencies:** the python group bumped (anthropic 2.12.0, clickhouse-connect 1.13.0, FastAPI 0.165.0, google-genai 3.6.1, OpenAI 3.57.0, pydantic 2.14.4, python-multipart 0.0.34, Ruff 0.17.6, coverage 7.17.4).
+
+## [26.0.0] - 2026-11-28
+
+**Upgrade (projects must change):** Atom no longer has a Microsoft Graph or PostHog client.
+- `client_msgraph`, `client_posthog`, `func_client_msgraph`, `func_client_posthog`, the `config_msgraph_*` and `config_posthog_*` settings and the packages `msgraph-sdk`, `azure-identity` and `posthog` are removed: Atom never called them, and they were about 275 MB of every project's venv. A project that uses either keeps it as its own client: its package under `# extend` in `requirements.txt`, its settings in `config_extend.py`, its client in `func_extend_client` ([docs/extend.md](docs/extend.md#project-clients-func_extend_client)); with the same name (`client_msgraph`, `client_posthog`), code that uses it does not change. A project that doesn't use them changes nothing.
+
+**What changed:**
+- **One client registry:** each Atom client is defined once in `func_client_registry` (`function/clients.py`) as `name: (open, close)`; `main.py` opens them all at once and closes them from the same list, in place of a line per client and a separate close function. When one fails to open, the ones that opened are closed and startup stops with its error (several name each).
+- **Project clients:** optional `func_extend_client(*, app_state)` in `function_extend/` returns more entries in the same shape; they open with Atom's, close on shutdown and on a failed startup, and are `app_state.client_<name>`. `func_extend` and `app_state.extend` are unchanged.
+- `client_rabbitmq` (the connection) is no longer on `app_state`; `client_rabbitmq_producer` closes it with the channel.
+
+## [25.3.0] - 2026-11-28
+
+- **`control` conflicts stop startup:** `my_update` / `admin_update` on a table in `row_update_disabled`; `my_delete`, `my_delete_all` / `admin_delete` on a table in `row_delete_disabled`; a `my_*` list on a table no user could own (no `created_by_id`, nor an `ownership` column for the action); `retention_day` on `config` (as on `users`) or on a table with `is_protected` while `is_protected_delete_disabled` is on. The cleanup itself also refuses `users` and `config`. Atom's own schema passes unchanged.
+
 ## [25.2.0] - 2026-11-28
 
 - **My profile is the whole account.** Login details is gone from the account menu (now My profile, Sync, Settings, Logout). My profile shows the user in four cards, each with its own header: Account (ID, Created), Login details (Username, Password), Access (Role, Permissions) and Profile. The password and the Profile columns change from the pencil in their card's header (Update password, Edit profile, each its own dialog, returning to My profile); there is no Edit button at the bottom. The dialog is at most 640px high and scrolls inside.

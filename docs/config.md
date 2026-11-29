@@ -167,8 +167,6 @@ Disabled (`None`) by default; activated automatically when connection credential
 
 | Key | Usage |
 |---|---|
-| `config_posthog_project_host` | PostHog analytics host URL |
-| `config_posthog_project_key` | PostHog analytics project key |
 | `config_sentry_dsn` | Sentry DSN for error tracking |
 | `config_sentry_traces_sample_rate` | Share of requests Sentry traces and profiles, 0 to 1 (default `0.05`). Every error is still sent. Tracing every request (`1.0`) adds noticeable overhead to each one; raise it briefly while investigating a slow route. |
 
@@ -282,7 +280,7 @@ Which routes may use a table is in its schema's `control` access lists ([control
 
 | Key | Usage |
 |---|---|
-| `config_queue_services` | Registered background queue providers (`postgres`, the default, `redis`, `rabbitmq`, `kafka`, `celery`) |
+| `config_queue_services` | Brokers `?queue=` accepts on `/my/object-create` and `-update` (`redis`, `rabbitmq`, `kafka`, `celery`); the Postgres queue is used from a project's own route, never by `?queue=` |
 | `config_queue_concurrency` | Jobs a consumer runs at once (default 10) |
 | `config_queue_retry_max` | Retries of a failed job before it is kept (Postgres: `status` 2 in `queue_job`; brokers: `<channel>_failed`) (default 3) |
 | `config_queue_retry_wait_sec` | Wait before the first retry, doubled each time: 2, 4, 8 s (default 2) |
@@ -448,7 +446,7 @@ Flat, one per database. Access lists name tables of that database: in the `table
 | `admin_update` | `list` of tables, or `["*"]` | API rule | `/admin/object-update`, `/admin/postgres-import` `mode=update`. Atom's master: `["*"]` |
 | `admin_delete` | `list` of tables, or `["*"]` | API rule | `/admin/object-delete` (hard, soft, restore), `/admin/postgres-import` `mode=delete`. Atom's master: `["*"]` |
 | `buffer_limit` | `{table: int}`, 10-5000 | API rule | Rows held for a buffered create before they are written (default `100`; Atom's: `log_api` 1000) |
-| `retention_day` | `{table: int}`, 1-36500 | Script | `script/postgres_cleanup.py` deletes rows older than this many days ([cleanup](#automatic-cleanup-retention_day); Atom's: `otp` 1, `log_api` 7, `script_run` 90) |
+| `retention_day` | `{table: int}`, 1-36500 | Script | `script/postgres_cleanup.py` deletes rows older than this many days ([cleanup](#automatic-cleanup-retention_day); Atom's: `otp` 1, `log_api` 7, `script_run` 90, `queue_job` 30) |
 
 A table not in an access list is closed to that group and action, admin included: 403 naming the fix (`my delete not allowed for table: task (add "task" to control.my_delete in config_postgres_schema_master)`). An `/admin` route needs both its id in `users.permissions` ([auth-permission.md](auth-permission.md#admin-routes-one-id-each)) and the table in that database's `admin_<action>`. `["*"]`, alone, is allowed only in the four admin lists and means every table of that database; `public_*`, `private_read` and `my_*` name each table. Atom's master sets `["*"]` in all four admin lists, so admins reach every table by default; a project may narrow them. Each route checks the `control` of the database it runs on (`?connection=<name>`, default `master`), with no fallback to master: a database without a schema is closed to every table route (403 `database <name> has no config_postgres_schema_<name>: add one whose control lists the tables to open`). A read with `relation=` needs the same group's read on each joined table. A table made outside Atom has no column rules: every column is visible to the groups it is opened to. Rows of `users` change only through `/my/user-*` and `/admin/user-*`: the generic object routes refuse `users`, and no write list may name it (`/admin/postgres-import` still imports `users` under `["*"]`, hashing passwords).
 
@@ -458,7 +456,7 @@ The access keys apply only to Atom's generic table routes that take a table para
 |---|---|
 | `/public`, `/private`, `/my`, `/admin` `object-*` and `table-column-*` routes, the tables a read joins with `relation=`, CSV import `/admin/postgres-import` | Query runners (`/admin/postgres-query-runner-*`, `-query-ai`), PgWeb, `/admin/postgres-schema`, `-info`, `-slow-queries`; user routes and `/auth/*`; the message routes' own logic; ClickHouse, SQL Server and MongoDB routes; the project's own routes (free unless they call `func_object_access`) |
 
-Startup refuses an unknown key, `"*"` outside the four admin lists or with other names, a guard or number naming a table not in the `table` part, `users` in any write access list, `row_update_disabled` on `users`, `otp`, `script_run` or `queue_job`, and `retention_day` on `users`, on a table in `row_delete_disabled` or `row_delete_max`, or on a table without `created_at`. Once it has read each database's tables, startup also stops on an access list naming a table that is not in that database (`func_postgres_control_table_check`). In master, start from Atom's `control` and add to its lists, so Atom's tables stay open: `"control": {**base_config_postgres_schema_master["control"], "my_read": [*base_config_postgres_schema_master["control"]["my_read"], "task"]}`; a list replaced whole (`"public_read": []`) closes Atom's tables in it. The admin lists are the project's to narrow (`"admin_delete": ["task"]`); startup checks that `public_*`, `private_read` and `my_*` keep Atom's tables, not the admin lists.
+Startup refuses an unknown key, `"*"` outside the four admin lists or with other names, a guard or number naming a table not in the `table` part, `users` in any write access list, `row_update_disabled` on `users`, `otp`, `script_run` or `queue_job`, `my_update` or `admin_update` on a table in `row_update_disabled`, `my_delete`, `my_delete_all` or `admin_delete` on a table in `row_delete_disabled`, a `my_*` list on a table with no `created_by_id` (and, for read, update and delete, no column with that `ownership`), and `retention_day` on `users` or `config` (never aged out; the cleanup refuses them too), on a table in `row_delete_disabled` or `row_delete_max`, on a table with `is_protected` while `is_protected_delete_disabled` is on, or on a table without `created_at`. Once it has read each database's tables, startup also stops on an access list naming a table that is not in that database (`func_postgres_control_table_check`). In master, start from Atom's `control` and add to its lists, so Atom's tables stay open: `"control": {**base_config_postgres_schema_master["control"], "my_read": [*base_config_postgres_schema_master["control"]["my_read"], "task"]}`; a list replaced whole (`"public_read": []`) closes Atom's tables in it. The admin lists are the project's to narrow (`"admin_delete": ["task"]`); startup checks that `public_*`, `private_read` and `my_*` keep Atom's tables, not the admin lists.
 
 ---
 
@@ -521,7 +519,7 @@ A page reads `info.int_mapping.<db>.<table>.<column>[code]`, e.g. `info.int_mapp
 
 ### Automatic cleanup (`retention_day`)
 
-`script/postgres_cleanup.py` runs on `config_schedule_script_postgres_cleanup` (every hour by default, [schedule.md](schedule.md)) and, in every database, permanently deletes the rows of each table in its schema's `control.retention_day` older than that many days, in batches of up to 5,000 with 0.1-second pauses, until none are left. Each run is a row in `script_run`, one step per table (`<db>.<table>`). Atom's defaults: `otp` 1, `log_api` 7, `script_run` 90 (a run still going is kept, whatever its age); a table not listed is kept. Successful OTP verification still deletes its code immediately; expiry alone does not delete it. `config_schedule_script_postgres_cleanup = "off"` stops it; `otp`'s retention must exceed `config_otp_expiry_sec`.
+`script/postgres_cleanup.py` runs on `config_schedule_script_postgres_cleanup` (every hour by default, [schedule.md](schedule.md)) and, in every database, permanently deletes the rows of each table in its schema's `control.retention_day` older than that many days, in batches of up to 5,000 with 0.1-second pauses, until none are left. Each run is a row in `script_run`, one step per table (`<db>.<table>`). Atom's defaults: `otp` 1, `log_api` 7, `script_run` 90 (a run still going is kept, whatever its age), `queue_job` 30 (failed jobs only: a job still waiting is kept, whatever its age); a table not listed is kept. Successful OTP verification still deletes its code immediately; expiry alone does not delete it. `config_schedule_script_postgres_cleanup = "off"` stops it; `otp`'s retention must exceed `config_otp_expiry_sec`.
 
 #### Sizing `log_api`'s `retention_day`
 

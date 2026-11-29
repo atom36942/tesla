@@ -17,7 +17,7 @@ from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
 import asyncpg
-import boto3
+import aiobotocore.session
 import httpx
 from azure.storage.blob import BlobSasPermissions
 from azure.storage.blob import generate_blob_sas
@@ -109,7 +109,7 @@ async def candidate_fail(*, conn: asyncpg.Connection, candidate_id: int, retry_c
     else:
         await conn.execute(f"UPDATE {TABLE_NAME} SET worker_status = 3, worker_last_error = $2, worker_retry_count = worker_retry_count + 1, worker_next_retry_at = NOW() + ($3 * INTERVAL '1 second'), updated_at = NOW() WHERE id = $1", candidate_id, f"AI Parsing Failed: {error_str}", retry_delay_sec(retry_count=retry_count))  # noqa: S608 - constant table
 
-def download_url_sign(*, url: str, candidate_id: int, storage: dict) -> str:
+async def download_url_sign(*, url: str, candidate_id: int, storage: dict) -> str:
     """A short-lived signed url for a private Azure or S3 file; the plain url otherwise."""
     if "?" in url: return url
     parsed = urllib.parse.urlparse(url)
@@ -122,8 +122,8 @@ def download_url_sign(*, url: str, candidate_id: int, storage: dict) -> str:
         try:
             host_parts = parsed.netloc.split(".")
             bucket, key = (host_parts[0], parsed.path.lstrip("/")) if host_parts[0] != "s3" else parsed.path.lstrip("/").split("/", 1)
-            s3_client = boto3.client("s3", aws_access_key_id=storage["aws_access_key_id"], aws_secret_access_key=storage["aws_secret_access_key"])
-            return s3_client.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": urllib.parse.unquote(key)}, ExpiresIn=300)
+            async with aiobotocore.session.get_session().create_client("s3", aws_access_key_id=storage["aws_access_key_id"], aws_secret_access_key=storage["aws_secret_access_key"]) as s3_client:
+                return await s3_client.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": urllib.parse.unquote(key)}, ExpiresIn=300)
         except Exception as e:
             print(f"[resume-parser-worker] s3 presign failed candidate_id={candidate_id}, trying the plain url: {str(e)[:200]}")
     return url
@@ -162,7 +162,7 @@ async def candidate_parse(*, candidate: asyncpg.Record, client_gemini, schema: d
     """Parses the stored resume text, or else the file at resume_url."""
     if candidate["resume_content"]: return await asyncio.to_thread(resume_parse, client_gemini=client_gemini, schema=schema, resume_content=candidate["resume_content"], file_path=None)
     if not candidate["resume_url"]: raise Exception("Neither resume_url nor resume_content was provided")
-    download_url = download_url_sign(url=candidate["resume_url"], candidate_id=candidate["id"], storage=storage)
+    download_url = await download_url_sign(url=candidate["resume_url"], candidate_id=candidate["id"], storage=storage)
     file_path = await resume_download(url=candidate["resume_url"], download_url=download_url, candidate_id=candidate["id"])
     try: return await asyncio.to_thread(resume_parse, client_gemini=client_gemini, schema=schema, resume_content=None, file_path=file_path)
     finally:
