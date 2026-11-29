@@ -64,10 +64,10 @@ config_postgres_schema_master = {
 },
 "control": {
 **base_config_postgres_schema_master["control"],
-"my_create": [*base_config_postgres_schema_master["control"]["my_create"], "jobseeker"],
-"my_read": [*base_config_postgres_schema_master["control"]["my_read"], "jobseeker"],
-"my_update": [*base_config_postgres_schema_master["control"]["my_update"], "jobseeker"],
-"my_delete": [*base_config_postgres_schema_master["control"]["my_delete"], "jobseeker"],
+"tier": {
+**base_config_postgres_schema_master["control"]["tier"],
+"my": {**base_config_postgres_schema_master["control"]["tier"]["my"], "create": [*base_config_postgres_schema_master["control"]["tier"]["my"]["create"], "jobseeker"], "read": [*base_config_postgres_schema_master["control"]["tier"]["my"]["read"], "jobseeker"], "update": [*base_config_postgres_schema_master["control"]["tier"]["my"]["update"], "jobseeker"], "delete": [*base_config_postgres_schema_master["control"]["tier"]["my"]["delete"], "jobseeker"]},
+},
 },
 }
 
