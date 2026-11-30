@@ -10,6 +10,7 @@ from collections import Counter
 from collections import deque
 import psutil
 from starlette.datastructures import State
+from .app import func_app_state_values
 try: import resource
 except ImportError: resource = None    # Windows has no resource module
 
@@ -59,7 +60,7 @@ async def func_memory_report(*, app_state: State, top_types: int = 20, yield_eve
         info = {"pid": process.pid, "threads": process.num_threads(), "uptime_sec": round(time.time() - process.create_time())}
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss if resource else None
     system = psutil.virtual_memory()
-    state = vars(app_state)["_state"]
+    state = func_app_state_values(app_state=app_state)
     items = []
     for name, value in list(state.items()):    # a copy: the state may gain entries while this yields
         if name.startswith(("func_", "config_", "runtime_memory_trace_")) or callable(value) and not isinstance(value, (dict, list)): continue
@@ -71,7 +72,7 @@ async def func_memory_report(*, app_state: State, top_types: int = 20, yield_eve
     config_size, config_partial = await func_memory_deep_size(obj=[state[name] for name in config_names], yield_every=yield_every)
     items.append({"name": "config_* (all settings)", "kind": "config", "type": "settings", "entries": len(config_names), "bytes": config_size, "is_partial": config_partial})
     counts, sizes = Counter(), Counter()
-    for i, obj in enumerate(gc.get_objects()):    # containers only: str and int are not tracked by the garbage collector
+    for i, obj in enumerate(gc.get_objects()):    # containers only: str and int are not tracked by the garbage collector; objects frozen at startup (gc.freeze in main.py) are only counted, in "frozen"
         if i % yield_every == 0: await asyncio.sleep(0)
         name = type(obj).__name__
         counts[name] += 1
@@ -82,7 +83,7 @@ async def func_memory_report(*, app_state: State, top_types: int = 20, yield_eve
         "system": {"total_bytes": system.total, "available_bytes": system.available, "used_percent": system.percent},
         "app_state": sorted(items, key=lambda item: item["bytes"], reverse=True),
         "history": list(getattr(app_state, "runtime_memory_history", [])),
-        "objects": {"tracked": sum(counts.values()), "top": [{"type": name, "count": count, "bytes": sizes[name]} for name, count in counts.most_common(top_types)], "gc": [{"generation": i, **stat} for i, stat in enumerate(gc.get_stats())]},
+        "objects": {"tracked": sum(counts.values()) + gc.get_freeze_count(), "frozen": gc.get_freeze_count(), "top": [{"type": name, "count": count, "bytes": sizes[name]} for name, count in counts.most_common(top_types)], "gc": [{"generation": i, **stat} for i, stat in enumerate(gc.get_stats())]},
         "trace": func_memory_trace_report(app_state=app_state, root=func_memory_code_root()),
     }
 
@@ -96,7 +97,6 @@ async def func_memory_history_periodic_task(*, app_state: State, interval_sec: i
             await asyncio.sleep(interval_sec)
         except asyncio.CancelledError: break
         except Exception: await asyncio.sleep(interval_sec)
-    return
 
 def func_memory_trace_report(*, app_state: State, root: str, top_lines: int = 20) -> dict:
     """While tracing, the source lines that allocated the most memory still in use, each marked atom, project or package (installed packages and Python itself); Atom's and the project's files are shown relative to the project root."""

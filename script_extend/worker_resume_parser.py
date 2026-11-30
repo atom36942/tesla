@@ -22,18 +22,19 @@ import httpx
 from azure.storage.blob import BlobSasPermissions
 from azure.storage.blob import generate_blob_sas
 from google.genai import types
-from dotenv import load_dotenv
 from function import func_client_postgres
 from function import func_client_gemini
+from function import func_config_read
 
 # config
-load_dotenv(".env")
-config_gemini_key = os.getenv("config_gemini_key")
-config_azure_account_name = os.getenv("config_azure_account_name")
-config_azure_account_key = os.getenv("config_azure_account_key")
-config_aws_access_key_id = os.getenv("config_aws_access_key_id")
-config_aws_secret_access_key = os.getenv("config_aws_secret_access_key")
-postgres_url_master = os.getenv("config_postgres_url_master")
+config = func_config_read()    # config.py, config_extend.py and .env, as the app reads them
+config_gemini_key = config.get("config_gemini_key")
+config_ai_model_gemini = config["config_ai_model_gemini"]
+config_azure_account_name = config.get("config_azure_account_name")
+config_azure_account_key = config.get("config_azure_account_key")
+config_aws_access_key_id = config.get("config_aws_access_key_id")
+config_aws_secret_access_key = config.get("config_aws_secret_access_key")
+config_postgres_url_master = (config.get("config_postgres_url_dict") or {}).get("master")
 
 # setting
 TABLE_NAME = "jobseeker"
@@ -43,7 +44,6 @@ WORKER_RETRY_DELAY_SEC = [60, 300, 3600, 86400]
 CONCURRENCY_LIMIT = 20
 TMP_DIR = "tmp/worker_resume_parser"
 POLL_INTERVAL_SEC = 5
-GEMINI_MODEL = "gemini-2.5-flash"
 RESUME_EXTENSIONS = (".pdf", ".docx", ".txt", ".doc")
 RESUME_PROMPT = """You are an expert Talent Acquisition Specialist evaluating a candidate's resume.
 INSTRUCTIONS:
@@ -151,7 +151,7 @@ def resume_parse(*, client_gemini, schema: dict, resume_content: str | None, fil
     contents.append(RESUME_PROMPT)
     for attempt in range(5):
         try:
-            response = client_gemini.models.generate_content(model=GEMINI_MODEL, contents=contents, config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=schema, temperature=0.1))
+            response = client_gemini.models.generate_content(model=config_ai_model_gemini, contents=contents, config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=schema, temperature=0.1))
             return json.loads(response.text)
         except Exception as e:
             if "429" not in str(e) or attempt == 4: raise
@@ -210,8 +210,8 @@ async def worker_loop(*, postgres_url, client_gemini, storage):
 def main():
     client_gemini = ai_client_open(gemini_key=config_gemini_key)
     storage = {"azure_account_name": config_azure_account_name, "azure_account_key": config_azure_account_key, "aws_access_key_id": config_aws_access_key_id, "aws_secret_access_key": config_aws_secret_access_key}
-    print(f"Starting Dynamic Resume Parser Worker Script... model={GEMINI_MODEL} batch_limit={BATCH_LIMIT} concurrency_limit={CONCURRENCY_LIMIT}")
-    asyncio.run(worker_loop(postgres_url=postgres_url_master, client_gemini=client_gemini, storage=storage))
+    print(f"Starting Dynamic Resume Parser Worker Script... model={config_ai_model_gemini} batch_limit={BATCH_LIMIT} concurrency_limit={CONCURRENCY_LIMIT}")
+    asyncio.run(worker_loop(postgres_url=config_postgres_url_master, client_gemini=client_gemini, storage=storage))
 
 # main
 if __name__ == "__main__":
